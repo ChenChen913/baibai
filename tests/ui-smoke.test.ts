@@ -95,6 +95,34 @@ describe('记录页事件绑定（回归：曾因 querySelector 缺 # 导致全�
   });
 });
 
+describe('记录页文案（P3-2 / P3-9）', () => {
+  it('待机态不谎报 GPS 信号；两个清单入口文案统一', () => {
+    const ui = mountUi(makeRoot(), {
+      onStart: () => {},
+      onPause: () => {},
+      onResume: () => {},
+      onFinish: () => {},
+      onMode: () => {},
+      onExport: () => {},
+      onHistory: () => {},
+      onPlan: () => {},
+      onFeedbackToggle: () => {},
+      onDatePick: () => {},
+      onPreload: () => {},
+    });
+    ui.render(null, 0);
+
+    // P3-2：待机态还没有任何定位 fix，写「GPS 信号极佳」是误导
+    expect(document.querySelector('#island-text')!.textContent).toBe('待机就绪 · 未开始定位');
+    expect(document.querySelector('#gps-text')!.textContent).toBe('未定位');
+    expect(document.body.textContent).not.toContain('GPS 信号极佳');
+
+    // P3-9：横幅入口与底栏入口指向同一个抽屉，文案必须一致
+    expect(document.querySelector('#btn-banner-plan')!.textContent).toContain('拜年清单');
+    expect(document.body.textContent).not.toContain('清单对表');
+  });
+});
+
 describe('抽屉渲染（历史/清单拆模块后的回归）', () => {
   function mountWith(overrides: Partial<UiCallbacks> = {}) {
     return mountUi(makeRoot(), {

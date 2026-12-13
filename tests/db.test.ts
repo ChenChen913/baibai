@@ -5,6 +5,7 @@ import {
   clearActive,
   clearSessions,
   exportAllJson,
+  getSession,
   importAllJson,
   listSessions,
   loadActive,
@@ -68,6 +69,21 @@ describe('db', () => {
     };
     expect(parsed.app).toBe('baibai');
     expect(parsed.sessions).toHaveLength(1);
+  });
+
+  // P2-3：hash 深链 / 后退回到回顾页时按 id 取单场会话，不再把整库 getAll 拉一遍
+  it('按 id 取单场会话：命中返回会话本体，未命中返回 undefined', async () => {
+    const r = new RecorderState();
+    r.start([{ pos: HOME, acc: 5 }], T0);
+    r.pause([{ pos: { lat: 31.001, lng: 121 }, acc: 5 }], T0 + 1000);
+    r.resume(T0 + 2000);
+    r.finish([{ pos: HOME, acc: 5 }], T0 + 3000);
+    await saveSession(r.snapshot);
+
+    const found = await getSession(r.snapshot.id);
+    expect(found?.id).toBe(r.snapshot.id);
+    expect(found?.nodes.length).toBe(r.snapshot.nodes.length);
+    expect(await getSession('no-such-id')).toBeUndefined();
   });
 
   it('导出→导入往返一致（含 plans）', async () => {
