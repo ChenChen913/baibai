@@ -296,6 +296,9 @@ export function mountReviewView(
   /** 漏访检查（F-9）：清单 vs 实际节点 */
   function renderPlanSection(): void {
     const box = $('rv-plan');
+    // 清单是异步加载的：回调回来时用户可能已切走（返回 / 进三线页），root 已被别的视图接管——
+    // 此时不能再往里写，否则抛未捕获异常（线上表现为误弹「出错了」）
+    if (!box) return;
     if (!plan) {
       box.innerHTML =
         '<p class="empty">今年还没有清单。回记录页 →「📋 清单」先导入/添加。</p>';
@@ -323,6 +326,7 @@ export function mountReviewView(
   /** 套名继承（D17）：逐个节点弹去年候选，点击即套用 */
   function renderNameSection(): void {
     const box = $('rv-names');
+    if (!box) return; // 同 renderPlanSection：视图已切走就不再写 DOM
     if (!prevSession || prevSession.nodes.length === 0) {
       box.innerHTML = '<p class="empty">没有往年记录可套用。</p>';
       return;
