@@ -34,7 +34,7 @@ self.addEventListener('activate', (e) => {
 const normTileUrl = (u) => u.replace(/(webrd|webst)0[1-4]\./g, '$10*.');
 
 /** 瓦片缓存超限时淘汰最旧条目 */
-async function trimTiles(): Promise<void> {
+async function trimTiles() {
   const c = await caches.open(TILE_CACHE);
   const keys = await c.keys();
   let overflow = keys.length - TILE_MAX;
