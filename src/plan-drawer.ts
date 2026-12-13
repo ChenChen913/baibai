@@ -2,7 +2,8 @@
  *  E-11 内容指纹缓存放在工厂闭包里：每秒 render 只在数据真变时重建列表。 */
 
 import type { SessionData } from './state.js';
-import type { Plan } from './plan.js';
+import type { Plan, PlanItem } from './plan.js';
+import { matchPlan } from './plan.js';
 import { ICONS } from './icons.js';
 import { esc } from './dialog.js';
 
@@ -20,7 +21,8 @@ export interface PlanDrawer {
 
 export function createPlanDrawer(
   els: PlanDrawerEls,
-  onFocusNode?: (no: number) => void,
+  /** P1-5：定位导航改为按清单项触发（未拜访项在地图上没有节点，原先按 autoNo 查节点必然落空） */
+  onFocusPlanItem?: (item: PlanItem, index: number) => void,
 ): PlanDrawer {
   let lastKey = '';
 
@@ -37,14 +39,19 @@ export function createPlanDrawer(
     lastKey = planKey;
 
     const { list: listEl, badge: badgeEl, dot: badgeDot } = els;
-    const visitedCount = s?.nodes.length ?? 0;
+    const nodeCount = s?.nodes.length ?? 0;
     const planItems = plan?.items ?? [];
-    const totalCount = planItems.length;
+    // P2-2：按坐标匹配判断「哪些清单项已拜访」，不再假设「拜访顺序 = 清单顺序」
+    // （合并/拆分/乱序拜访后，原先按 s.nodes.length 切分 planItems 会整体错位）
+    const match = s && plan && planItems.length > 0 ? matchPlan(s, plan) : null;
+    const visitedCount = match ? match.visited.length : nodeCount;
+    const totalCount = match ? planItems.length : nodeCount;
+    const missing = match ? match.missing : [];
 
-    badgeEl.textContent = `${visitedCount}/${totalCount > 0 ? totalCount : visitedCount} 已拜`;
+    badgeEl.textContent = `${visitedCount}/${totalCount} 已拜`;
     badgeDot.style.display = totalCount > visitedCount ? 'block' : 'none';
 
-    if (totalCount === 0 && visitedCount === 0) {
+    if (totalCount === 0 && nodeCount === 0) {
       listEl.innerHTML = `
         <div class="p-4 text-center space-y-2">
           <div class="text-amber-600 text-2xl">📋</div>
@@ -113,35 +120,36 @@ export function createPlanDrawer(
       });
     }
 
-    // 未拜访清单项
-    if (planItems.length > visitedCount) {
-      for (let i = visitedCount; i < planItems.length; i++) {
-        const item = planItems[i];
-        const num = i + 1;
-        html += `
-          <div class="p-2.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between shadow-xs">
-            <div class="flex items-center gap-2">
-              <div class="w-6 h-6 rounded-full bg-stone-200 text-stone-700 flex items-center justify-center font-bold text-[10px]">
-                ${num}
-              </div>
-              <div>
-                <div class="font-bold text-xs text-stone-800">${num}. ${esc(item.name)}</div>
-                <div class="text-[10px] text-stone-400">待拜访 · 路线已优化规划</div>
-              </div>
+    // 未拜访清单项（P1-5：有坐标才能定位导航；无坐标项按钮置灰并说明原因）
+    for (const item of missing) {
+      const idx = planItems.indexOf(item);
+      const num = idx + 1;
+      const hasPos = !!item.pos;
+      html += `
+        <div class="p-2.5 rounded-xl bg-white border border-stone-200 flex items-center justify-between shadow-xs">
+          <div class="flex items-center gap-2">
+            <div class="w-6 h-6 rounded-full bg-stone-200 text-stone-700 flex items-center justify-center font-bold text-[10px]">
+              ${num}
             </div>
-            <button data-focus-node="${num}" class="text-[10px] font-bold text-red-600 border border-red-200 bg-red-50 hover:bg-red-100 px-2 py-1 rounded transition">
-              定位导航
-            </button>
+            <div>
+              <div class="font-bold text-xs text-stone-800">${num}. ${esc(item.name || `户${num}`)}</div>
+              <div class="text-[10px] text-stone-400">${hasPos ? '待拜访' : '待拜访 · 无坐标，无法定位'}</div>
+            </div>
           </div>
-        `;
-      }
+          <button data-focus-idx="${idx}" ${hasPos ? '' : 'disabled'} class="text-[10px] font-bold text-red-600 border border-red-200 bg-red-50 hover:bg-red-100 px-2 py-1 rounded transition disabled:opacity-40 disabled:cursor-not-allowed">
+            定位导航
+          </button>
+        </div>
+      `;
     }
 
     listEl.innerHTML = html;
 
-    listEl.querySelectorAll<HTMLElement>('[data-focus-node]').forEach((btn) => {
+    listEl.querySelectorAll<HTMLElement>('[data-focus-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        onFocusNode?.(Number(btn.dataset.focusNode));
+        const idx = Number(btn.dataset.focusIdx);
+        const item = planItems[idx];
+        if (item) onFocusPlanItem?.(item, idx);
       });
     });
   }

@@ -23,8 +23,8 @@ export interface MapController {
   fitBounds(): void;
   /** 切换图层（街道 / 卫星） */
   switchTileLayer(to?: 'street' | 'sat'): 'street' | 'sat';
-  /** 高亮/飞往某户 */
-  focusNode(no: number | string): void;
+  /** P1-5：飞往任意坐标并放一个临时标记（清单未拜访项「定位导航」用） */
+  focusPoint(pos: { lat: number; lng: number }, label: string): void;
   /** 容器尺寸变化后重算（抽屉展开/折叠后调用） */
   invalidateSize(): void;
   destroy(): void;
@@ -324,11 +324,32 @@ export function mountMap(
     return curLayer;
   }
 
-  function focusNode(no: number | string): void {
-    const target = rawNodes.find((n) => n.autoNo === Number(no));
-    if (target) {
-      map.flyTo(cvt([target.pos.lat, target.pos.lng]), 17, { animate: true, duration: 0.8 });
+  /** P1-5：飞往任意坐标并放一个临时标记（清单未拜访项在地图上没有对应节点） */
+  let planPin: L.Marker | null = null;
+
+  function focusPoint(pos: { lat: number; lng: number }, label: string): void {
+    autoFollow = false; // 手动定位后停止自动跟随，避免下一次 GPS 更新把视野拉回
+    if (planPin) {
+      planPin.remove();
+      planPin = null;
     }
+    const icon = L.divIcon({
+      className: 'baibai-plan-pin',
+      html: `
+        <div class="w-7 h-7 bg-white border-2 border-[#C8402F] rounded-full flex items-center justify-center text-[#C8402F] shadow-md">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        </div>
+      `,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    });
+    planPin = L.marker(cvt([pos.lat, pos.lng]), { icon, zIndexOffset: 400 }).addTo(map);
+    // 户名是用户数据，必须走 textContent 而不是拼进字符串（§9.1 铁律 5）
+    const tip = document.createElement('div');
+    tip.className = 'text-xs font-bold text-stone-800';
+    tip.textContent = label;
+    planPin.bindTooltip(tip, { direction: 'top', offset: [0, -14] });
+    map.flyTo(cvt([pos.lat, pos.lng]), 16, { animate: true, duration: 0.8 });
   }
 
   function destroy(): void {
@@ -347,7 +368,7 @@ export function mountMap(
     recenter,
     fitBounds,
     switchTileLayer,
-    focusNode,
+    focusPoint,
     invalidateSize,
     destroy,
   };

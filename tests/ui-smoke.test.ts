@@ -129,24 +129,40 @@ describe('抽屉渲染（历史/清单拆模块后的回归）', () => {
     expect(onSelectHistory).toHaveBeenCalledWith('s"1<');
   });
 
-  it('清单抽屉：户名/清单名转义，定位按钮回传序号', () => {
-    const onFocusNode = vi.fn();
-    const ui = mountWith({ onFocusNode });
+  it('清单抽屉：户名/清单名转义；定位按钮按清单项回传；无坐标项禁用', () => {
+    const onFocusPlanItem = vi.fn();
+    const ui = mountWith({ onFocusPlanItem });
     const demo = generateDemoSession();
     demo.nodes[0].name = '<img src=x onerror=alert(1)>';
-    const items = Array.from({ length: 10 }, (_, i) => ({
-      name: i === 9 ? '"><script>x</script>' : `清单户 ${i + 1}`,
-      pos: null,
-    }));
+    // 清单顺序故意与拜访顺序错开：能匹配上的 8 项放在中间，两头放匹配不上的项。
+    // 若仍按「前 N 项 = 已拜访」的索引逻辑，待拜访的会是下标 8/9/10 —— 与断言不符。
+    const items = [
+      { name: '未访甲', pos: null }, // 0：无坐标 → 按钮必须禁用
+      { name: '未访乙', pos: { lat: 31.5, lng: 121.5 } }, // 1：有坐标但离得远 → 可定位
+      ...demo.nodes.map((n, i) => ({ name: `清单户 ${i + 1}`, pos: { ...n.pos } })), // 2..9：与节点同坐标 → 已拜访
+      { name: '"><script>x</script>', pos: null }, // 10：无坐标
+    ];
     ui.setPlan({ year: 2026, createdAt: 0, updatedAt: Date.now(), items });
     ui.render({ ...demo, state: 'WALKING' }, 0);
     const list = document.querySelector<HTMLElement>('#drawer-plan-list')!;
     expect(list.querySelectorAll('img, script').length).toBe(0); // 未注入元素
     expect(list.textContent).toContain('<img src=x onerror=alert(1)>'); // 以纯文本呈现
     expect(list.textContent).toContain('"><script>x</script>');
-    const focusBtn = list.querySelector<HTMLElement>('[data-focus-node]')!;
-    focusBtn.click();
-    expect(onFocusNode).toHaveBeenCalledWith(9); // 第 9 户（8 户已访后的第一个清单项）
+    expect(list.textContent).not.toContain('路线已优化规划'); // P1-5：项目没有路线规划功能
+
+    // P2-2：按坐标匹配 → 待拜访的正好是「两头」3 项，而不是索引意义上的后 3 项
+    const btns = list.querySelectorAll<HTMLButtonElement>('[data-focus-idx]');
+    expect(btns.length).toBe(3);
+    expect(Array.from(btns).map((b) => b.dataset.focusIdx)).toEqual(['0', '1', '10']);
+    expect(btns[0].disabled).toBe(true); // 无坐标 → 禁用
+    expect(btns[1].disabled).toBe(false); // 有坐标 → 可点
+    expect(btns[2].disabled).toBe(true);
+    expect(list.textContent).toContain('无坐标，无法定位');
+
+    btns[1].click();
+    expect(onFocusPlanItem).toHaveBeenCalledWith(items[1], 1);
+    btns[0].click();
+    expect(onFocusPlanItem).toHaveBeenCalledTimes(1); // 禁用按钮不触发回调
   });
 });
 
@@ -222,6 +238,9 @@ describe('各视图挂载不抛错且关键按钮可用', () => {
     const saved = deps.onSave.mock.calls[0][0] as typeof demo;
     expect(saved.nodes[0].id).toBe('n"1'); // 命中的是首个节点，而不是被拆坏的选择器
     expect(saved.nodes[0].name).toBe('测试户');
+    // P2-1：编辑必须刷新 updatedAt，否则 main.ts 的 statFor 缓存键 `${id}:${updatedAt}` 不变，
+    // 历史列表/抽屉里的统计会一直是编辑前的旧值
+    expect(saved.updatedAt).toBeGreaterThan(demo.updatedAt);
   });
 
   it('回顾视图：合并交互——点选两户后按钮可用并触发保存', () => {

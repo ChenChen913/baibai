@@ -16,8 +16,9 @@
 
 /* P1-1 修复（2026-12-13）：reset 必须放进 @layer base。
    Tailwind v4 的工具类位于 @layer utilities，而「未分层 CSS」优先级高于任何分层 CSS——
-   原来这条 * 规则写在分层之外，会把 p-*/px-*/py-*/pt-*/m-*/mx-*/space-y-* 等全部压死
-   （实测 <div class="p-4 px-3 m-2"> 计算出 padding/margin 全为 0，备份按钮被挤成 22px）。 */
+   原来这条通配规则写在分层之外，会把 p-4、px-3、py-2、m-2、space-y-* 这类间距工具类全部压死
+   （实测 <div class="p-4 px-3 m-2"> 计算出 padding/margin 全为 0，备份按钮被挤成 22px）。
+   注意：注释里不能出现「星号+斜杠」连写，否则会提前结束注释、把后面的规则打乱。 */
 @layer base {
   * {
     box-sizing: border-box;
@@ -269,6 +270,12 @@ body {
 
 .gps-pill.weak .gps-dot {
   background: #ef4444;
+}
+
+/* P3-2 / P3-4：待机态尚未开始定位——给 ready 补上中性灰点，
+   否则会落到 .gps-dot 的默认绿，与「GPS 良好」的绿点混淆 */
+.gps-pill.ready .gps-dot {
+  background: #a8a29e;
 }
 
 .hud-dashboard {
@@ -811,6 +818,94 @@ body {
   transform: translateX(-50%) translateY(0);
 }
 
+/* ==================== P2-5 记录中状态条 ==================== */
+/* 记录中切到全屏页（清单 / 历史 / 回顾 / 三线）时，录制仍在后台继续——
+   顶部挂一条常驻状态条说明「录制没停」，并给出回记录页 / 暂停·继续 / 结束入口。
+   四个全屏页统一以 .wrap 作根节点，状态条显示时 body.rec-bar-on 把内容整体下移。 */
+.rec-bar {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: calc(100% - 32px);
+  max-width: 448px; /* 与 .wrap 的内容宽度（480 - 2×16）对齐 */
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 999px;
+  background: rgba(28, 25, 23, 0.94);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.rec-bar[hidden] {
+  display: none;
+}
+
+.rec-bar-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rec-bar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: #ef4444;
+  animation: pulseDot 2s infinite ease-in-out;
+}
+
+.rec-bar-dot.paused {
+  background: #a8a29e;
+  animation: none;
+}
+
+.rec-bar-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rec-bar-chevron {
+  flex: none;
+  opacity: 0.6;
+}
+
+.rec-bar-btn {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.rec-bar-btn.danger {
+  background: #c8402f;
+}
+
+body.rec-bar-on .wrap {
+  padding-top: 68px; /* 状态条高度 + 上下留白，避免盖住各页页头 */
+}
+
 /* 对话框 */
 .dlg-overlay {
   position: fixed;
@@ -1128,6 +1223,79 @@ button.small {
   box-shadow: 0 4px 14px rgba(90, 58, 42, 0.06);
 }
 
+/* P1-3 补齐（2026-12-13）：历史页样式在 0dae9d5 合并时丢失，类名未同步清理。
+   按钮行改用与清单页/回顾页一致的 .pctrl，提示改用 .hint（见 history-ui.ts），
+   这里只补历史页独有的：ghost 按钮、历年成绩单、趋势图、空态。 */
+.ghost.small {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+
+.h-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* 没有往年数据时不要留出空白 */
+.h-summary:empty {
+  display: none;
+}
+
+.year-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.year-card b {
+  font-size: 15px;
+}
+
+.trend {
+  background: rgba(255, 255, 255, 0.4);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.trend-title {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-soft);
+  margin-bottom: 6px;
+}
+
+.trend svg {
+  width: 100%;
+  height: auto;
+}
+
+.history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  text-align: center;
+}
+
+.history-empty .icon {
+  width: 28px;
+  height: 28px;
+  opacity: 0.5;
+}
+
 .empty {
   opacity: 0.6;
   font-size: 13px;
@@ -1211,6 +1379,12 @@ button.small {
   color: #2563eb;
 }
 
+/* P3-4：actual-card 原本是孤儿类名（无任何规则）——补上与同族一致的显式配色，
+   四张成绩单卡片（实走/时间/距离/飞行）各有一条自己的颜色规则 */
+.card.actual-card b {
+  color: #c8402f;
+}
+
 .card.dist-card b {
   color: #10b981;
 }
@@ -1237,6 +1411,14 @@ button.small {
 .node.lit circle {
   fill: #fff;
   stroke-width: 3;
+}
+
+/* P1-4 修复（2026-12-13）：家圆在「已到达」态仍保持金色。
+   .node.lit circle 与 .node.home circle 同特异性且写在后面，会把家圆盖成白底，
+   而「家」字是画在圆内的白字 → 白底白字不可见。这里用更高特异性锁住金色。 */
+.node.home.lit circle {
+  fill: #e8a23d;
+  stroke: #d97706;
 }
 
 .node.lit text {

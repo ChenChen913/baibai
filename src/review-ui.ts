@@ -98,7 +98,10 @@ export function mountReviewView(
   }
 
   function mutate(next: SessionData): void {
-    s = next;
+    // P2-1：编辑后必须刷新 updatedAt。main.ts 的 statFor 缓存键是 `${id}:${updatedAt}`，
+    // 而 review.ts 的改名/合并/拆分/剔点都是纯函数、不会动 updatedAt →
+    // 不刷新的话历史列表与历史抽屉里的统计会一直是编辑前的旧值。
+    s = { ...next, updatedAt: Date.now() };
     deps.onSave(s);
     refresh();
   }
@@ -154,9 +157,11 @@ export function mountReviewView(
       .join('');
     const homeSvg = (() => {
       const pr = projAll[0];
+      // P1-4 修复（2026-12-13）：「家」字画进金色圆内（白字），与三线页一致。
+      // 原先画在圆上方（y - 16）却用 .node.home text { fill: #fff }，白字落在米白画布上不可见。
       return (
         `<g class="node home"><circle cx="${pr.x.toFixed(1)}" cy="${pr.y.toFixed(1)}" r="10"/>` +
-        `<text x="${pr.x.toFixed(1)}" y="${(pr.y - 16).toFixed(1)}">家</text></g>`
+        `<text x="${pr.x.toFixed(1)}" y="${(pr.y + 5.5).toFixed(1)}">家</text></g>`
       );
     })();
     $('rv-svg').innerHTML =

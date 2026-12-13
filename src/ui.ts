@@ -3,7 +3,7 @@
 import type { Mode, SessionData } from './state.js';
 import { ICONS } from './icons.js';
 import { launchConfetti } from './confetti.js';
-import type { Plan } from './plan.js';
+import type { Plan, PlanItem } from './plan.js';
 import { buildEdges } from './track.js';
 import { showToast } from './dialog.js';
 import { createPlanDrawer } from './plan-drawer.js';
@@ -24,7 +24,8 @@ export interface UiCallbacks {
   onRecenter?(): void;
   onFitBounds?(): void;
   onLayerSwitch?(): void;
-  onFocusNode?(no: number): void;
+  /** P1-5：清单未拜访项的「定位导航」——按清单项（有坐标才可点）触发 */
+  onFocusPlanItem?(item: PlanItem, index: number): void;
   onAddHouse?(): void;
   onImportPlan?(): void;
   onSelectHistory?(id: string): void;
@@ -88,7 +89,7 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
         <!-- 灵动岛 (顶部美学胶囊) -->
         <div class="island">
           <span class="island-dot"></span>
-          <span class="island-text" id="island-text">GPS 定位已锁定</span>
+          <span id="island-text">GPS 定位已锁定</span>
         </div>
 
         <!-- 1. 底层 100% 满屏地图容器 -->
@@ -151,7 +152,8 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
                   <span id="banner-text" class="banner-text">从家门口出发，按「开始拜年」</span>
                 </div>
                 <button id="btn-banner-plan" class="banner-link-btn">
-                  <span>清单对表</span> <span class="text-[9px]">›</span>
+                  <!-- P3-9：与底栏「拜年清单」统一文案（原「清单对表」），两个入口指向同一个抽屉 -->
+                  <span>拜年清单</span> <span class="text-[9px]">›</span>
                 </button>
               </div>
             </div>
@@ -475,9 +477,9 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
       badge: $('drawer-plan-badge'),
       dot: $('plan-badge-dot'),
     },
-    (no) => {
+    (item, index) => {
       closeDrawer('plan');
-      cb.onFocusNode?.(no);
+      cb.onFocusPlanItem?.(item, index);
     },
   );
 
@@ -512,9 +514,10 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
       gpsText.textContent = '搜星中…';
       islandText.textContent = '正在获取卫星定位…';
     } else {
+      // P3-2：待机态还没有任何定位 fix，写「GPS 信号极佳」是误导
       gpsBadge.className = 'glass-hud gps-pill ready';
-      gpsText.textContent = '定位就绪';
-      islandText.textContent = '待机就绪 · GPS 信号极佳';
+      gpsText.textContent = '未定位';
+      islandText.textContent = '待机就绪 · 未开始定位';
     }
 
     const currentCount = s?.nodes.length ?? 0;

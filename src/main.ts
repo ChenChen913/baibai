@@ -16,6 +16,7 @@ import type { SessionData } from './state.js';
 import {
   clearActive,
   exportAllJson,
+  getSession,
   importAllJson,
   listSessions,
   loadActive,
@@ -196,6 +197,213 @@ function leaveRecord(): void {
   mapCtrl = null;
 }
 
+// ==================== P2-3 / P2-4：hash 路由 + 返回栈 ====================
+// 5 个视图各占一个 hash：#/record、#/plan、#/history、#/review/<id>、#/optimize/<id>。
+// 应用内跳转一律走 navigate()（pushState 压栈），应用内「返回」按钮与浏览器后退都落到
+// popstate——修复前 5 个视图共用一个 URL：后退直接退出应用、刷新一律回记录页、无法深链。
+type Route =
+  | { view: 'record' }
+  | { view: 'plan' }
+  | { view: 'history' }
+  | { view: 'review'; id: string }
+  | { view: 'optimize'; id: string };
+
+function parseRoute(hash: string): Route {
+  const m = /^#\/(record|plan|history|review|optimize)(?:\/([^/?#]+))?/.exec(hash);
+  const name = m?.[1];
+  const id = m?.[2] ? decodeURIComponent(m[2]) : '';
+  if (name === 'plan') return { view: 'plan' };
+  if (name === 'history') return { view: 'history' };
+  if ((name === 'review' || name === 'optimize') && id) return { view: name, id };
+  return { view: 'record' }; // 未知 / 残缺地址一律回记录页，绝不白屏
+}
+
+function routeHash(r: Route): string {
+  return r.view === 'review' || r.view === 'optimize'
+    ? `#/${r.view}/${encodeURIComponent(r.id)}`
+    : `#/${r.view}`;
+}
+
+/** 当前条目的栈深：0 = 入口（刷新 / 深链 / 手改地址栏），应用内跳转逐层 +1 */
+function navIdx(): number {
+  const st = history.state as { idx?: number } | null;
+  return typeof st?.idx === 'number' ? st.idx : 0;
+}
+
+/** 应用内跳转：压一条历史记录再渲染；replace=true 用于「原地换视图」（不留下可后退的旧条目） */
+function navigate(r: Route, replace = false): void {
+  const hash = routeHash(r);
+  if (location.hash !== hash) {
+    if (replace) history.replaceState({ idx: navIdx() }, '', hash);
+    else history.pushState({ idx: navIdx() + 1 }, '', hash);
+  }
+  applyRoute();
+}
+
+/** 应用内「返回」：有上一条就交给浏览器后退（与系统返回键同一条路），否则回记录页 */
+function goBack(): void {
+  if (navIdx() > 0) history.back();
+  else navigate({ view: 'record' });
+}
+
+/** 最近渲染过的 hash：同一次跳转 popstate 与 hashchange 会各触发一次，第二次直接跳过 */
+let appliedHash = '';
+
+function applyRoute(): void {
+  const hash = location.hash || '#/record';
+  if (hash === appliedHash) return;
+  appliedHash = hash;
+  const r = parseRoute(hash);
+  if (r.view === 'record') renderRecord();
+  else if (r.view === 'plan') renderPlan();
+  else if (r.view === 'history') void renderHistory();
+  else void openSession(r.id, r.view);
+}
+
+/** 回顾 / 三线页要会话本体：先看内存缓存（演示会话不落库、编辑中的会话以内存为准），再查库 */
+const SESSION_CACHE_MAX = 4;
+const sessionCache = new Map<string, { sess: SessionData; persist: boolean }>();
+
+function rememberSession(sess: SessionData, persist: boolean): void {
+  sessionCache.delete(sess.id);
+  sessionCache.set(sess.id, { sess, persist });
+  while (sessionCache.size > SESSION_CACHE_MAX) {
+    const oldest = sessionCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionCache.delete(oldest);
+  }
+}
+
+async function openSession(id: string, target: 'review' | 'optimize'): Promise<void> {
+  let hit = sessionCache.get(id) ?? null;
+  if (!hit) {
+    try {
+      const found = await getSession(id);
+      if (found) hit = { sess: found, persist: true };
+    } catch (e) {
+      console.warn('[db]', e);
+    }
+  }
+  if (!hit) {
+    showToast('这条记录已不存在（可能已被删除或覆盖）');
+    navigate({ view: 'record' }, true); // 坏地址直接换成记录页，避免刷新后再次落空
+    return;
+  }
+  if (target === 'review') renderReview(hit.sess, hit.persist);
+  else renderOptimize(hit.sess);
+}
+
+/** 演示会话：生成 → 记住（不落库）→ 跳回顾页 */
+function openDemo(): void {
+  const demo = generateDemoSession();
+  rememberSession(demo, false); // E-4：演示数据不落库
+  navigate({ view: 'review', id: demo.id });
+}
+
+/** P2-5：暂停/继续/结束录制抽成模块级函数——记录页按钮与全屏页顶部的
+ *  「记录中」状态条共用同一套逻辑（原先只存在于 mountRecord 的回调闭包里）。 */
+function pauseRecording(): void {
+  if (!recorder) return;
+  try {
+    recorder.pause(gps.recent(10), now());
+    gps.stop(); // SPEC §7：PAUSED 停 GPS（省电 + 防屋内漂移）
+    vibrate();
+    beep();
+    flush();
+    syncMap();
+  } catch (e) {
+    showToast((e as Error).message);
+  }
+}
+
+function resumeRecording(): void {
+  if (!recorder) return;
+  recorder.resume(now());
+  try {
+    gps.start({ onFix, onError: handleGpsError }); // 离开该户重新采样
+  } catch (e) {
+    showToast((e as Error).message);
+  }
+  vibrate();
+  beep();
+  flush();
+  syncMap();
+}
+
+function finishRecording(): void {
+  if (!recorder) return;
+  const res = recorder.finish(gps.recent(10), now());
+  if (!res.ok) {
+    // P18：无定位时不显示 Infinity；P17：§7.8 文案与按钮
+    const distText = Number.isFinite(res.distM)
+      ? `当前位置距 Home 约 ${Math.round(res.distM)} 米`
+      : '当前位置无法定位';
+    void confirmDialog(app, '结束拜年', `${distText}，仍要结束吗？`, '强制结束', '取消').then((go) => {
+      if (!go || !recorder) return;
+      try {
+        recorder.finish(gps.recent(10), now(), true);
+        complete();
+      } catch (e) {
+        showToast((e as Error).message);
+      }
+    });
+    return;
+  }
+  complete();
+}
+
+/** P2-5：记录中切到全屏页（清单 / 历史 / 回顾 / 三线）时，录制仍在后台继续——
+ *  顶部挂一条常驻状态条，说明「录制没停」，并给出回记录页 / 暂停·继续 / 结束入口。
+ *  四个全屏页统一以 .wrap 作根节点，状态条显示时给 body 加 rec-bar-on 把内容整体下移，
+ *  避免盖住各页自己的页头。 */
+let recBar: HTMLElement | null = null;
+
+function mountRecBar(): void {
+  const el = document.createElement('div');
+  el.id = 'rec-bar';
+  el.className = 'rec-bar';
+  el.hidden = true;
+  el.innerHTML = `
+    <button type="button" class="rec-bar-main" id="rec-bar-main" aria-label="回到记录页">
+      <span class="rec-bar-dot" id="rec-bar-dot"></span>
+      <span class="rec-bar-text" id="rec-bar-text"></span>
+      <span class="rec-bar-chevron">›</span>
+    </button>
+    <button type="button" class="rec-bar-btn" id="rec-bar-toggle"></button>
+    <button type="button" class="rec-bar-btn danger" id="rec-bar-finish">结束</button>
+  `;
+  document.body.appendChild(el);
+  recBar = el;
+  el.querySelector('#rec-bar-main')?.addEventListener('click', () => {
+    if (view === 'record') return;
+    navigate({ view: 'record' }); // P2-3：走路由，回记录页同时压一条历史记录
+  });
+  el.querySelector('#rec-bar-toggle')?.addEventListener('click', () => {
+    if (recorder?.snapshot.state === 'PAUSED') resumeRecording();
+    else pauseRecording();
+    updateRecBar();
+  });
+  el.querySelector('#rec-bar-finish')?.addEventListener('click', () => {
+    finishRecording();
+    updateRecBar();
+  });
+}
+
+function updateRecBar(): void {
+  if (!recBar) return;
+  const s = recorder?.snapshot ?? null;
+  const show = view !== 'record' && !!s && !s.finished;
+  recBar.hidden = !show;
+  document.body.classList.toggle('rec-bar-on', show);
+  if (!show || !s) return;
+  const paused = s.state === 'PAUSED';
+  const text = recBar.querySelector('#rec-bar-text');
+  if (text) text.textContent = `${paused ? '已暂停' : '记录中'} · 已拜访 ${s.nodes.length} 户`;
+  recBar.querySelector('#rec-bar-dot')?.classList.toggle('paused', paused);
+  const toggle = recBar.querySelector('#rec-bar-toggle');
+  if (toggle) toggle.textContent = paused ? '继续' : '暂停';
+}
+
 function flush(): void {
   if (recorder) {
     void saveActive(recorder.checkpoint()).catch((e) => console.warn('[db]', e));
@@ -275,53 +483,9 @@ function mountRecord(): Ui {
         ui.toast(e instanceof Error ? e.message : '定位启动失败');
       }
     },
-    onPause() {
-      if (!recorder) return;
-      try {
-        recorder.pause(gps.recent(10), now());
-        gps.stop(); // SPEC §7：PAUSED 停 GPS（省电 + 防屋内漂移）
-        vibrate();
-        beep();
-        flush();
-        syncMap();
-      } catch (e) {
-        ui.toast((e as Error).message);
-      }
-    },
-    onResume() {
-      if (!recorder) return;
-      recorder.resume(now());
-      try {
-        gps.start({ onFix, onError: handleGpsError }); // 离开该户重新采样
-      } catch (e) {
-        ui.toast((e as Error).message);
-      }
-      vibrate();
-      beep();
-      flush();
-      syncMap();
-    },
-    onFinish() {
-      if (!recorder) return;
-      const res = recorder.finish(gps.recent(10), now());
-      if (!res.ok) {
-        // P18：无定位时不显示 Infinity；P17：§7.8 文案与按钮
-        const distText = Number.isFinite(res.distM)
-          ? `当前位置距 Home 约 ${Math.round(res.distM)} 米`
-          : '当前位置无法定位';
-        void confirmDialog(app, '结束拜年', `${distText}，仍要结束吗？`, '强制结束', '取消').then((go) => {
-          if (!go || !recorder) return;
-          try {
-            recorder.finish(gps.recent(10), now(), true);
-            complete();
-          } catch (e) {
-            ui.toast((e as Error).message);
-          }
-        });
-        return;
-      }
-      complete();
-    },
+    onPause: pauseRecording,
+    onResume: resumeRecording,
+    onFinish: finishRecording,
     onMode(m) {
       if (!recorder) return;
       recorder.setMode(m, now());
@@ -364,23 +528,36 @@ function mountRecord(): Ui {
       const next = mapCtrl?.switchTileLayer();
       ui.toast(next === 'sat' ? '已切换至高德卫星影像' : '已切换至高德矢量地图');
     },
-    onFocusNode(no) {
-      mapCtrl?.focusNode(no);
+    onFocusPlanItem(item, index) {
+      // P1-5：未拜访清单项在地图上没有节点，必须按清单项自带坐标飞往并放临时标记；
+      // 无坐标的项在抽屉里已置灰，这里再兜一层提示，禁止静默失败
+      if (!item.pos) {
+        ui.toast('该户没有坐标，无法定位');
+        return;
+      }
+      if (!mapCtrl) {
+        ui.toast('地图尚未就绪');
+        return;
+      }
+      mapCtrl.focusPoint(item.pos, `${index + 1}. ${item.name || `户${index + 1}`}`);
     },
     onAddHouse() {
-      showPlanView();
+      navigate({ view: 'plan' });
     },
     onImportPlan() {
-      showPlanView();
+      navigate({ view: 'plan' });
     },
     onSelectHistory(id) {
       void listSessions().then((list) => {
         const found = list.find((s) => s.id === id);
-        if (found) showReview(found, 'record'); // 抽屉点开 → 返回记录页
+        if (found) {
+          rememberSession(found, true);
+          navigate({ view: 'review', id: found.id }); // 抽屉点开 → 后退回记录页（栈里上一条就是记录页）
+        }
       });
     },
     onDemoHistory() {
-      showReview(generateDemoSession(), 'record', false); // E-4：演示数据不落库
+      openDemo(); // E-4：演示数据不落库
     },
     onImportJson(file) {
       const reader = new FileReader();
@@ -396,7 +573,7 @@ function mountRecord(): Ui {
       reader.readAsText(file);
     },
     onShowAllHistory() {
-      void showHistory(); // 抽屉「查看全部历史」→ 完整历史页（导出/导入/成绩单全量版）
+      navigate({ view: 'history' }); // 抽屉「查看全部历史」→ 完整历史页（导出/导入/成绩单全量版）
     },
   });
   mapCtrl = mountMap(
@@ -467,8 +644,7 @@ function toggleFeedback(): void {
   ui.toast(next ? '提示音与震动已开启' : '提示音与震动已关闭');
 }
 
-let ui: Ui;
-ui = mountRecord();
+let ui: Ui; // 由 renderRecord() 赋值（启动时按 hash 决定首屏；深链到别的视图时保持未赋值）
 
 function onFix(f: Fix): void {
   lastFixArrivedAt = now(); // R9：记录 fix 到达时刻（供下次「开始」判断缓存时效）
@@ -534,7 +710,10 @@ function complete(): void {
   void clearActive();
   vibrate();
   beep();
-  showReview(saved, 'record'); // 刚结束复盘 → 返回键回记录页，可立即开始下一场
+  // 刚结束复盘 → 返回键回记录页，可立即开始下一场。
+  // 从状态条结束（当前不在记录页）时用 replace 换掉当前条目，避免后退回到已结束的现场。
+  rememberSession(saved, true); // 先入缓存：saveSession 是异步的，路由解析不能等它
+  navigate({ view: 'review', id: saved.id }, view !== 'record');
 }
 
 async function requestWakeLock(): Promise<void> {
@@ -560,41 +739,47 @@ async function releaseWakeLock(): Promise<void> {
 async function doExport(): Promise<void> {
   const json = await exportAllJson();
   const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = url;
   a.download = `baibai-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
-  URL.revokeObjectURL(a.href);
+  // P2-8：不能立刻吊销——Safari / iOS 是异步去取 blob 的，点击后马上 revoke 会下载失败。
+  // 延迟 10s 再释放（导出文件不大，10s 足够浏览器把下载排上队）。
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** 记录页（栈底视图）：重建 UI + 地图，并立刻渲染一次（不等 1s 定时器） */
+function renderRecord(): void {
+  view = 'record';
+  ui = mountRecord();
+  ui.render(recorder?.snapshot ?? null, elapsedMs(), {
+    acc: gps.lastFix?.acc ?? null,
+    waiting: pendingStart,
+  });
+  updateRecBar();
 }
 
 /**
- * 回顾页：from 记录进入来源，决定「返回」落点——
- * 'record'：刚结束复盘/记录页历史抽屉点开 → 返回记录页（可立即开始下一场）
- * 'history'：从历史页列表点开 → 返回历史页（继续翻别的场次）
+ * 回顾页：返回落点交给历史栈（onBack → goBack），不再靠 from 参数硬记来源——
+ * 记录页抽屉点开 → 后退回记录页；历史页点开 → 后退回历史页；三线页 → 后退回回顾页。
  */
-function showReview(sess: SessionData, from: 'record' | 'history', persist = true): void {
+function renderReview(sess: SessionData, persist = true): void {
   leaveRecord();
   view = 'review';
-  const backTo = (): void => {
-    if (from === 'history') void showHistory();
-    else {
-      view = 'record';
-      ui = mountRecord();
-    }
-  };
+  rememberSession(sess, persist);
   mountReviewView(app, sess, {
-    onBack: backTo,
+    onBack: goBack,
     // E-4：演示会话（id 固定 demo-*）不落库——修复前任何"收拾"操作都会把它写进
     // IndexedDB，永久占据历史列表并与其他年份的真实记录混淆
     onSave: (s2) => {
+      rememberSession(s2, persist); // 后退 / 前进再回到本页时用最新内容
       if (!persist) return;
       void saveSession(s2).catch((e) => console.warn('[db]', e));
     },
     onOptimize: (s2) => {
-      view = 'optimize';
-      mountOptimizeView(app, s2, {
-        onBack: () => showReview(s2, from),
-      });
+      rememberSession(s2, persist);
+      navigate({ view: 'optimize', id: s2.id });
     },
     loadPlan: (year) => loadPlan(year),
     loadPrev: async (year) => {
@@ -604,34 +789,38 @@ function showReview(sess: SessionData, from: 'record' | 'history', persist = tru
       return sessions.find((x) => x.year < year);
     },
   });
+  updateRecBar();
 }
 
-function showPlanView(): void {
+/** 三线对比页：只从回顾页进入，返回 = 后退（回到回顾页） */
+function renderOptimize(sess: SessionData): void {
+  leaveRecord();
+  view = 'optimize';
+  mountOptimizeView(app, sess, { onBack: goBack });
+  updateRecBar();
+}
+
+function renderPlan(): void {
   leaveRecord();
   view = 'plan';
   // E-5：与记录页清单抽屉用同一个年份口径（拜年日期所在年）。
   // 修复前这里用系统当前年，跨年设置拜年日期时两处读写的不是同一份清单。
   mountPlanView(app, bizDate.getFullYear(), {
-    onBack: () => {
-      view = 'record';
-      ui = mountRecord();
-    },
+    onBack: goBack,
     loadPlan: (year) => loadPlan(year),
     savePlan: (p) => savePlan(p),
     listSessions: () => listSessions(),
   });
+  updateRecBar();
 }
 
-async function showHistory(): Promise<void> {
+async function renderHistory(): Promise<void> {
   leaveRecord();
   view = 'history';
   await mountHistoryView(app, {
-    onBack: () => {
-      view = 'record';
-      ui = mountRecord();
-    },
+    onBack: goBack,
     // 演示会话不落库，仅在内存中回放/收拾
-    onDemo: () => showReview(generateDemoSession(), 'history', false),
+    onDemo: () => openDemo(),
     onExport: () => {
       void doExport().catch((e: unknown) =>
         showToast(e instanceof Error ? e.message : '导出失败'),
@@ -643,17 +832,21 @@ async function showHistory(): Promise<void> {
         importAllJson(String(reader.result ?? ''))
           .then(async (n) => {
             showToast(`已导入 ${n} 场拜年记录`);
-            await showHistory();
+            await renderHistory(); // 原地重渲染（hash 不变、不压栈）
           })
           .catch((e: unknown) => showToast(e instanceof Error ? e.message : '导入失败'));
       };
       reader.onerror = () => showToast('读取文件失败');
       reader.readAsText(f);
     },
-    onSelectSession: (s) => showReview(s, 'history'), // 历史页点开 → 返回历史页
+    onSelectSession: (s) => {
+      rememberSession(s, true);
+      navigate({ view: 'review', id: s.id }); // 历史页点开 → 后退回历史页
+    },
     listSessions: () => listSessions(),
     statFor,
   });
+  updateRecBar();
 }
 
 /** 会话统计（D22.1 Worker 化 + P26 内存缓存：同一会话多次进历史不重算）。
@@ -695,6 +888,24 @@ function statFor(s: SessionData): Promise<string> {
     .catch(() => `${s.nodes.length} 户`);
 }
 
+/** P2-7：申请持久化存储，避免 IndexedDB 被系统回收；占用超 80% 时提示导出备份 */
+async function ensureStoragePersistence(): Promise<void> {
+  try {
+    const st = navigator.storage;
+    if (!st?.persist) return; // 旧版 Safari / 非安全上下文不支持
+    if (!(await st.persisted())) await st.persist();
+    if (!st.estimate) return;
+    const est = await st.estimate();
+    if (est.quota && est.usage !== undefined && est.usage / est.quota > 0.8) {
+      showToast(
+        `本地存储已用 ${Math.round((est.usage / est.quota) * 100)}%，建议尽快导出备份`,
+      );
+    }
+  } catch (e) {
+    console.warn('[storage]', e);
+  }
+}
+
 async function boot(): Promise<void> {
   try {
     const ck = await loadActive();
@@ -714,7 +925,7 @@ async function boot(): Promise<void> {
           void requestWakeLock(); // P7：恢复续录同样保亮屏
         }
         syncMap();
-        ui.toast('已恢复未完成的记录');
+        showToast('已恢复未完成的记录'); // P2-3：首屏可能是深链进来的别的视图，不能依赖 ui
       } else {
         await clearActive();
       }
@@ -722,11 +933,7 @@ async function boot(): Promise<void> {
   } catch (e) {
     console.warn('[db]', e);
     // P25：检查点损坏 → 明确提示而非静默
-    try {
-      ui.toast('上次未完成的记录读取失败，已忽略（可重新开始记录）');
-    } catch {
-      /* 无 toast 元素则忽略 */
-    }
+    showToast('上次未完成的记录读取失败，已忽略（可重新开始记录）');
   }
 }
 
@@ -742,10 +949,20 @@ setInterval(() => {
       waiting: pendingStart,
     });
   }
+  updateRecBar(); // P2-5：全屏页顶部的「记录中」状态条每秒刷新
 }, 1000);
 setInterval(flush, CHECKPOINT_MS); // D22：每 10s 检查点落盘
-ui.render(null, 0);
+mountRecBar(); // P2-5
+// P2-3：入口条目固定为栈底（idx=0）——刷新 / 深链 / 手改地址栏进来的都没有"上一条"
+if (!location.hash) history.replaceState({ idx: 0 }, '', '#/record');
+else if ((history.state as { idx?: number } | null)?.idx === undefined) {
+  history.replaceState({ idx: 0 }, '', location.hash);
+}
+applyRoute(); // 按当前 hash 渲染首屏：默认记录页；刷新 / 深链回到原视图
+window.addEventListener('popstate', () => applyRoute()); // P2-4：浏览器后退 / 前进
+window.addEventListener('hashchange', () => applyRoute()); // 手改地址栏 hash
 void boot();
+void ensureStoragePersistence(); // P2-7
 
 // P7：页面切后台/锁屏会释放 Wake Lock，回到前台且记录中时重新请求
 document.addEventListener('visibilitychange', () => {
@@ -772,15 +989,11 @@ window.addEventListener('baibai-map-resize', () => {
 navigator.serviceWorker?.addEventListener('message', (e) => {
   const d = e.data as { type?: string; ok?: number; total?: number } | null;
   if (d?.type === 'baibai-preload-done') {
-    try {
-      ui.toast(
-        (d.ok ?? 0) > 0
-          ? '已预载 ' + d.ok + ' 张瓦片，断网也能看地图'
-          : '预载失败：请检查网络后重试',
-      );
-    } catch {
-      /* 视图已切换则忽略 */
-    }
+    showToast(
+      (d.ok ?? 0) > 0
+        ? '已预载 ' + d.ok + ' 张瓦片，断网也能看地图'
+        : '预载失败：请检查网络后重试',
+    );
   }
 });
 

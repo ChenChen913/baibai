@@ -54,9 +54,11 @@ export function renderHistoryDrawer(
   });
 
   // 历年绕路趋势
+  // P3-1：原来直接用 sessions.length 当「N 年」，同一年的多场记录会虚报年数——按 year 去重
+  const yearCount = new Set(sessions.map((s) => s.year)).size;
   summaryEl.innerHTML = `
     <div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-center justify-between text-xs text-amber-900">
-      <span class="font-bold">📊 已累计记录 ${sessions.length} 年拜年轨迹</span>
+      <span class="font-bold">📊 已累计记录 ${yearCount} 年拜年轨迹</span>
       <span class="text-[10px] text-amber-700 bg-amber-100 px-2 py-0.5 rounded font-bold">算法 Held-Karp 精确解</span>
     </div>
   `;

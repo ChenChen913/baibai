@@ -2,6 +2,7 @@
 
 import type { SessionData } from './state.js';
 import { esc } from './dialog.js';
+import { ICONS } from './icons.js';
 
 export interface HistoryDeps {
   onBack(): void;
@@ -18,15 +19,17 @@ export async function mountHistoryView(root: HTMLElement, deps: HistoryDeps): Pr
 
   root.innerHTML = `
     <div class="wrap">
-      <header><h1>历史记录</h1></header>
-      <button id="h-back" class="secondary">← 返回记录</button>
-      <button id="h-demo" class="secondary">生成演示数据</button>
-      <div class="h-actions">
+      <div class="bar">
+        <button id="h-back" class="secondary small">← 返回记录</button>
+        <div class="bar-title">历史记录</div>
+      </div>
+      <div class="pctrl">
         <button id="h-export" class="primary small">导出 JSON</button>
         <button id="h-import" class="ghost small">导入 JSON</button>
+        <button id="h-demo" class="secondary small">生成演示数据</button>
         <input id="h-file" type="file" accept="application/json,.json" style="display:none"/>
       </div>
-      <p class="h-hint">导出/导入与安卓版同一格式：安卓记录 → 电脑复盘，或反之。</p>
+      <p class="hint">导出/导入与安卓版同一格式：安卓记录 → 电脑复盘，或反之。</p>
       <div id="h-summary" class="h-summary"></div>
       <div id="h-list" class="history-list"></div>
     </div>`;
@@ -49,7 +52,10 @@ export async function mountHistoryView(root: HTMLElement, deps: HistoryDeps): Pr
   const summary = $('h-summary');
   if (sessions.length === 0) {
     summary.innerHTML = '';
-    list.innerHTML = '<p class="empty">还没有记录。大年初一，出发！</p>';
+    // P3-10：空态文案按当前日期判断，避免「大年初一」出现在非春节期间
+    const m = new Date().getMonth() + 1;
+    const msg = m === 1 || m === 2 ? '还没有记录。大年初一，出发！' : '还没有记录。开始第一次拜年记录吧！';
+    list.innerHTML = `<div class="history-empty">${ICONS.history}<span>${msg}</span></div>`;
     return;
   }
 

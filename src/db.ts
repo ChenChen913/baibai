@@ -92,6 +92,16 @@ export async function listSessions(): Promise<SessionData[]> {
   }
 }
 
+/** P2-3：按 id 取单场会话——hash 深链 / 后退回到回顾页时用，避免把整库 getAll 拉一遍 */
+export async function getSession(id: string): Promise<SessionData | undefined> {
+  const db = await openDb();
+  try {
+    return await reqToPromise(store(db, STORE_SESSIONS, 'readonly').get(id));
+  } finally {
+    db.close();
+  }
+}
+
 export async function clearSessions(): Promise<void> {
   const db = await openDb();
   try {
