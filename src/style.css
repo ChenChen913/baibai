@@ -14,10 +14,32 @@
   --shadow: 0 10px 30px rgba(90, 58, 42, 0.1);
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+/* P1-1 修复（2026-12-13）：reset 必须放进 @layer base。
+   Tailwind v4 的工具类位于 @layer utilities，而「未分层 CSS」优先级高于任何分层 CSS——
+   原来这条 * 规则写在分层之外，会把 p-*/px-*/py-*/pt-*/m-*/mx-*/space-y-* 等全部压死
+   （实测 <div class="p-4 px-3 m-2"> 计算出 padding/margin 全为 0，备份按钮被挤成 22px）。 */
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* P1-2 修复（2026-12-13）：图标基础尺寸。
+   Tailwind preflight 把 svg 设为 display:block，未显式指定尺寸的图标会退化成 0×0（不可见）
+   或撑满容器（实测三线页 tab 图标 52×52、回顾页星标 ~40px）。
+   上下文规则（.tab-icon .icon / .map-tool-btn .icon 等）特异性更高，会覆盖此处。
+   放进 @layer components（而非未分层区）以遵守 §9.1 铁律 3：
+   这样图标上若将来挂了 Tailwind 工具类（如 size-5），工具类能正常覆盖本规则。 */
+@layer components {
+  .icon {
+    width: 1em;
+    height: 1em;
+    flex: none;
+    display: inline-block;
+    vertical-align: -0.125em;
+  }
 }
 
 body {
@@ -534,6 +556,15 @@ body {
   background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  /* P0-2 修复（2026-12-13）：遮罩默认不可点。
+     原实现给遮罩写死 pointer-events-auto，而父容器关闭态是 opacity-0 + pointer-events-none——
+     子元素的 auto 会覆盖父元素的 none，于是「看不见的遮罩」照样吃掉整页点击（记录页所有按钮失灵）。
+     现在只有抽屉打开（容器带 is-open）时遮罩才拦截点击。 */
+  pointer-events: none;
+}
+
+.drawer-container.is-open .drawer-backdrop {
+  pointer-events: auto;
 }
 
 .drawer-panel {

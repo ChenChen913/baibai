@@ -258,8 +258,8 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
         </div>
 
         <!-- ==================== 抽屉 1：拜年清单 (Plan Drawer) ==================== -->
-        <div id="drawer-plan" class="drawer-container pointer-events-none opacity-0">
-          <div id="drawer-plan-mask" class="drawer-backdrop pointer-events-auto"></div>
+        <div id="drawer-plan" class="drawer-container pointer-events-none opacity-0" aria-hidden="true">
+          <div id="drawer-plan-mask" class="drawer-backdrop"></div>
           <div class="drawer-panel pointer-events-auto">
             <div class="drawer-handle"></div>
 
@@ -297,8 +297,8 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
         </div>
 
         <!-- ==================== 抽屉 2：往年历史 (History Drawer) ==================== -->
-        <div id="drawer-history" class="drawer-container pointer-events-none opacity-0">
-          <div id="drawer-history-mask" class="drawer-backdrop pointer-events-auto"></div>
+        <div id="drawer-history" class="drawer-container pointer-events-none opacity-0" aria-hidden="true">
+          <div id="drawer-history-mask" class="drawer-backdrop"></div>
           <div class="drawer-panel pointer-events-auto">
             <div class="drawer-handle"></div>
 
@@ -390,10 +390,22 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
   $('map-layer-toggle').addEventListener('click', () => cb.onLayerSwitch?.());
 
   // 抽屉展开/关闭
+  // 附带修复：关闭是延时 280ms 执行的，若期间又打开，残留的定时器会把刚打开的抽屉重新关掉
+  // （快速「开→关→开」必现）。这里统一登记/撤销定时器。
+  const drawerCloseTimers = new Map<'plan' | 'history', number>();
+
   function openDrawer(type: 'plan' | 'history'): void {
     const drawer = $('drawer-' + type);
     if (!drawer) return;
+    const pending = drawerCloseTimers.get(type);
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      drawerCloseTimers.delete(type);
+    }
     drawer.classList.remove('pointer-events-none', 'opacity-0');
+    // P0-2 修复：is-open 是遮罩可点性的唯一开关（见 style.css .drawer-container.is-open .drawer-backdrop）
+    drawer.classList.add('is-open');
+    drawer.removeAttribute('aria-hidden');
     const panel = drawer.querySelector<HTMLElement>('.drawer-panel');
     if (panel) panel.classList.add('drawer-open');
   }
@@ -403,9 +415,16 @@ export function mountUi(root: HTMLElement, cb: UiCallbacks): Ui {
     if (!drawer) return;
     const panel = drawer.querySelector<HTMLElement>('.drawer-panel');
     if (panel) panel.classList.remove('drawer-open');
-    window.setTimeout(() => {
+    const prev = drawerCloseTimers.get(type);
+    if (prev !== undefined) window.clearTimeout(prev);
+    const timer = window.setTimeout(() => {
+      drawerCloseTimers.delete(type);
       drawer.classList.add('pointer-events-none', 'opacity-0');
+      // P0-2 修复：与淡出动画同步撤掉 is-open，遮罩立即恢复「不可点」
+      drawer.classList.remove('is-open');
+      drawer.setAttribute('aria-hidden', 'true');
     }, 280);
+    drawerCloseTimers.set(type, timer);
   }
 
   $('btn-close-plan').addEventListener('click', () => closeDrawer('plan'));
